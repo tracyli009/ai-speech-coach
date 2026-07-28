@@ -786,10 +786,12 @@
   $('stopBtn').onclick = async () => {
     running = false;
     clearInterval(timerIv); clearInterval(faceLoopTimer);
+    clearTimeout(asrRestartTimer);
     try { recognition.stop(); } catch(e){}
     try { audioCtx.close(); } catch(e){}
     try { camStream && camStream.getTracks().forEach(t=>t.stop()); } catch(e){}
     $('pauseBadge').style.display='none';
+    setASRStatus('ok');
     $('dash').style.display='none';
     $('recDot').classList.remove('on');
 
