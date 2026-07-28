@@ -1345,7 +1345,7 @@ ${transcript}
       const data = await r.json();
       if (data.base_resp?.status_code !== 0 || !data.data?.audio) throw new Error(data.base_resp?.status_msg || 'tts failed');
       ttsAudioEl = new Audio(URL.createObjectURL(hexToBlob(data.data.audio, 'audio/mp3')));
-      ttsAudioEl.play();
+      await ttsAudioEl.play();
     } catch (e) {
       speakBrowser(text);
     } finally {
