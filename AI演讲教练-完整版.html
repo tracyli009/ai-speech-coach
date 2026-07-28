@@ -78,6 +78,7 @@
   #transcript::-webkit-scrollbar { width:5px; }
   #transcript::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
   .interim { color:var(--muted); }
+  .lowconf { opacity:.55; border-bottom:1px dotted var(--muted); }
   .fw { color:var(--bad); font-weight:700; background:rgba(248,113,113,.14); border-radius:5px; padding:0 3px; animation:flash .8s ease; }
   @keyframes flash { 0%{background:rgba(248,113,113,.75)} 100%{background:rgba(248,113,113,.14)} }
   .placeholder { color:var(--muted); font-size:16px; }
@@ -658,8 +659,10 @@
   }
   function renderTranscript(interim) {
     const el = $('transcript');
-    el.innerHTML = '<span>'+markFillers(finalText)+'</span>' +
-      (interim ? '<span class="interim">'+esc(interim)+'</span>' : '');
+    el.innerHTML = sentences.map(s => {
+      const low = s.conf < LOWCONF;
+      return `<span class="${low?'lowconf':''}"${low?' title="AI 对这段不太确定"':''}>${markFillers(s.text)}</span>`;
+    }).join(' ') + (interim ? '<span class="interim">'+esc(interim)+'</span>' : '');
     el.scrollTop = el.scrollHeight;
   }
 
@@ -1066,16 +1069,19 @@ ${transcript}
     setTimeout(() => drawTimeChart(m), 60);
 
     // timeline
-    $('timeline').innerHTML = sentences.length ? sentences.map((s,i) => `
+    $('timeline').innerHTML = sentences.length ? sentences.map((s,i) => {
+      const low = s.conf < LOWCONF;
+      return `
       <div class="tl-item" data-i="${i}">
         <div class="tl-time">${fmt(s.t0)}</div>
         <div class="tl-body">
-          <div class="tl-text">${markFillers(s.text)}</div>
+          <div class="tl-text${low?' lowconf':''}"${low?' title="AI 对这段不太确定"':''}>${markFillers(s.text)}</div>
           <div class="tl-tags">${s.issues.map(x=>`<span class="tag ${x.t}">${x.txt}</span>`).join('')}
             <span class="tag" style="color:var(--muted)">${s.cpm} 字/分</span></div>
         </div>
         <div class="tl-play">▶</div>
-      </div>`).join('') : '<div class="placeholder">未捕捉到有效语句</div>';
+      </div>`;
+    }).join('') : '<div class="placeholder">未捕捉到有效语句</div>';
     document.querySelectorAll('.tl-item').forEach(el => {
       el.onclick = () => playSegment(sentences[+el.dataset.i], el);
     });
