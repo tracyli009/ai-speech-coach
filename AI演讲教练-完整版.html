@@ -402,6 +402,13 @@
   const OPENERS = ['大家好','各位','我是','我叫','很高兴','今天'];
   const CLOSERS = ['谢谢','感谢','总之','总结','最后','希望','这就是我'];
   const CONNECTIVES = ['第一','第二','第三','首先','其次','再者','最后','因为','所以','比如','举个例子','一方面','另一方面'];
+  // 排练后把实测的高频误识别词填进来，例如 { '爱因斯坦教练':'AI演讲教练' }
+  const CORRECTIONS = {};
+  function applyCorrections(text) {
+    let out = text;
+    for (const [wrong, right] of Object.entries(CORRECTIONS)) out = out.split(wrong).join(right);
+    return out;
+  }
 
   // ================= state =================
   let recognition, audioCtx, analyser, micStream, recorder;
@@ -597,14 +604,15 @@
         const t = e.results[i][0].transcript;
         if (e.results[i].isFinal) {
           const now = (performance.now() - startTime) / 1000;
-          const clean = t.trim();
+          const raw = applyCorrections(t);
+          const clean = raw.trim();
           if (clean) {
             sentences.push({ text: clean, t0: lastFinalTime, t1: now, conf: e.results[i][0].confidence || 0.9 });
             lastFinalTime = now;
           }
-          finalText += t;
-          charTimestamps.push([performance.now(), t.replace(/\s/g,'').length]);
-          countFillers(t);
+          finalText += raw;
+          charTimestamps.push([performance.now(), raw.replace(/\s/g,'').length]);
+          countFillers(raw);
         } else interim += t;
       }
       renderTranscript(interim);
