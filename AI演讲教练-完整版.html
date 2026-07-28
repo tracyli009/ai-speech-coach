@@ -243,8 +243,9 @@
     <button class="bigbtn" id="startBtn">开始<br>练习</button>
     <div class="hint">请使用桌面版 Chrome 并允许麦克风；再授权摄像头可解锁「台风」眼神分析（可选）</div>
     <details class="adv">
-      <summary>⚙️ 高级设置（可选：接入 Claude 生成真实 AI 点评）</summary>
+      <summary>⚙️ 高级设置（可选：接入 Claude 点评 + MiniMax 示范朗读）</summary>
       <input type="password" id="apiKey" placeholder="粘贴 Anthropic API Key（sk-ant-…），留空则使用本地智能分析">
+      <input type="password" id="ttsKey" placeholder="粘贴 MiniMax API Key（可选），留空则使用浏览器语音朗读">
       <div class="tip">Key 仅保存在本页内存中，刷新即失效，不会被存储或上传到第三方。</div>
     </details>
   </div>
