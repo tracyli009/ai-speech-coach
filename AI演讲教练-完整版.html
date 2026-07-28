@@ -409,7 +409,10 @@
   const CORRECTIONS = {};
   function applyCorrections(text) {
     let out = text;
-    for (const [wrong, right] of Object.entries(CORRECTIONS)) out = out.split(wrong).join(right);
+    for (const [wrong, right] of Object.entries(CORRECTIONS)) {
+      if (!wrong) continue;
+      out = out.split(wrong).join(right);
+    }
     return out;
   }
 
@@ -621,8 +624,10 @@
       renderTranscript(interim);
     };
     recognition.onerror = (e) => {
+      if (!running) return;
       const fatal = e.error === 'not-allowed' || e.error === 'audio-capture' || e.error === 'service-not-allowed';
       if (fatal) { asrFatal = true; setASRStatus('fatal', '⚠ 麦克风/识别权限异常，请检查浏览器设置'); }
+      else if (e.error === 'no-speech' || e.error === 'aborted') { /* 静音停顿/正常中断，静默重连，不打扰演讲者 */ }
       else setASRStatus('reconnecting', '🔄 语音识别重连中…');
     };
     recognition.onend = () => {
@@ -1268,6 +1273,7 @@ ${transcript}
       if (s) { playSegment(s); return; }
       if (!audioEl) return;
       speechSynthesis.cancel(); clearTimeout(segTimer); audioEl.pause();
+      if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
       audioEl.currentTime = Math.max(t, 0); audioEl.play();
       segTimer = setTimeout(() => audioEl.pause(), 4000);
     };
@@ -1279,6 +1285,7 @@ ${transcript}
     speechSynthesis.cancel();
     clearTimeout(segTimer);
     audioEl.pause();
+    if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
     document.querySelectorAll('.tl-item.playing').forEach(x=>x.classList.remove('playing'));
     if (el) el.classList.add('playing');
     audioEl.currentTime = Math.max(s.t0 - 0.15, 0);
@@ -1328,6 +1335,8 @@ ${transcript}
     const btn = $('playAI');
     const originalLabel = btn.textContent;
     btn.textContent = '🔄 合成中…'; btn.disabled = true; ttsLoading = true;
+    const ttsAbort = new AbortController();
+    const ttsTimeoutId = setTimeout(() => ttsAbort.abort(), 7000);
     try {
       const r = await fetch('https://api.minimax.io/v1/t2a_v2', {
         method: 'POST',
@@ -1339,7 +1348,8 @@ ${transcript}
           voice_setting: { voice_id: TTS_VOICE_ID, speed: 1.0, vol: 1.0, pitch: 0 },
           audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
           output_format: 'hex'
-        })
+        }),
+        signal: ttsAbort.signal
       });
       if (!r.ok) throw new Error('tts http ' + r.status);
       const data = await r.json();
@@ -1347,8 +1357,10 @@ ${transcript}
       ttsAudioEl = new Audio(URL.createObjectURL(hexToBlob(data.data.audio, 'audio/mp3')));
       await ttsAudioEl.play();
     } catch (e) {
+      console.warn('[tts]', e);
       speakBrowser(text);
     } finally {
+      clearTimeout(ttsTimeoutId);
       btn.textContent = originalLabel; btn.disabled = false; ttsLoading = false;
     }
   }
