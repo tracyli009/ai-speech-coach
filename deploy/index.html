@@ -78,10 +78,14 @@
   #transcript::-webkit-scrollbar { width:5px; }
   #transcript::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
   .interim { color:var(--muted); }
+  .lowconf { opacity:.55; border-bottom:1px dotted var(--muted); }
   .fw { color:var(--bad); font-weight:700; background:rgba(248,113,113,.14); border-radius:5px; padding:0 3px; animation:flash .8s ease; }
   @keyframes flash { 0%{background:rgba(248,113,113,.75)} 100%{background:rgba(248,113,113,.14)} }
   .placeholder { color:var(--muted); font-size:16px; }
   #pauseBadge { display:none; position:fixed; top:24px; left:50%; transform:translateX(-50%); background:rgba(251,191,36,.14); border:1px solid rgba(251,191,36,.5); color:var(--warn); font-size:16px; font-weight:700; padding:9px 22px; border-radius:30px; z-index:40; font-variant-numeric:tabular-nums; }
+  #asrStatus { display:none; position:fixed; top:74px; left:50%; transform:translateX(-50%); font-size:14px; font-weight:700; padding:8px 20px; border-radius:30px; z-index:40; }
+  #asrStatus.reconnecting { display:block; background:rgba(251,191,36,.14); border:1px solid rgba(251,191,36,.5); color:var(--warn); }
+  #asrStatus.fatal { display:block; background:rgba(248,113,113,.14); border:1px solid rgba(248,113,113,.5); color:var(--bad); }
   .controls { text-align:center; margin-top:26px; }
   .stopbtn { cursor:pointer; border:1px solid var(--bad); background:rgba(248,113,113,.1); color:var(--bad); font-size:16px; font-weight:700; padding:13px 44px; border-radius:30px; transition:all .15s; }
   .stopbtn:hover { background:var(--bad); color:#fff; }
@@ -239,8 +243,9 @@
     <button class="bigbtn" id="startBtn">开始<br>练习</button>
     <div class="hint">请使用桌面版 Chrome 并允许麦克风；再授权摄像头可解锁「台风」眼神分析（可选）</div>
     <details class="adv">
-      <summary>⚙️ 高级设置（可选：接入 Claude 生成真实 AI 点评）</summary>
+      <summary>⚙️ 高级设置（可选：接入 Claude 点评 + MiniMax 示范朗读）</summary>
       <input type="password" id="apiKey" placeholder="粘贴 Anthropic API Key（sk-ant-…），留空则使用本地智能分析">
+      <input type="password" id="ttsKey" placeholder="粘贴 MiniMax API Key（可选），留空则使用浏览器语音朗读">
       <div class="tip">Key 仅保存在本页内存中，刷新即失效，不会被存储或上传到第三方。</div>
     </details>
   </div>
@@ -296,6 +301,7 @@
   </div>
 
   <div id="pauseBadge">⏸ 停顿 <span id="pauseSec">0.0</span>s</div>
+  <div id="asrStatus"></div>
 
   <!-- ======== analyzing ======== -->
   <div id="analyzing">
@@ -395,12 +401,21 @@
   const FILLERS = ['嗯','呃','啊这','然后','就是','那个','其实','的话','对吧','这个这个','怎么说呢'];
   const SPEED_GOOD = [160,260], SPEED_MAX = 400, IDEAL = 210;
   const PAUSE_SHOW = 2.0, VOL_SILENCE = 0.015;
+  const LOWCONF = 0.72;   // 语音识别置信度低于此值时，报告与展示层都做弱化/降权处理
   const OPENERS = ['大家好','各位','我是','我叫','很高兴','今天'];
   const CLOSERS = ['谢谢','感谢','总之','总结','最后','希望','这就是我'];
   const CONNECTIVES = ['第一','第二','第三','首先','其次','再者','最后','因为','所以','比如','举个例子','一方面','另一方面'];
+  // 排练后把实测的高频误识别词填进来，例如 { '爱因斯坦教练':'AI演讲教练' }
+  const CORRECTIONS = {};
+  function applyCorrections(text) {
+    let out = text;
+    for (const [wrong, right] of Object.entries(CORRECTIONS)) out = out.split(wrong).join(right);
+    return out;
+  }
 
   // ================= state =================
   let recognition, audioCtx, analyser, micStream, recorder;
+  let asrRestartCount = 0, asrRestartTimer = null, asrFatal = false;
   let running = false, startTime = 0;
   let finalText = '', fillerCount = 0, fillerMap = {}, pauseCount = 0;
   let lastVoiceTime = 0, lastFinalTime = 0;
@@ -413,6 +428,12 @@
 
   const $ = id => document.getElementById(id);
   const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function setASRStatus(state, msg) {
+    const el = $('asrStatus');
+    el.className = state === 'ok' ? '' : state;
+    el.textContent = msg || '';
+  }
 
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { $('startScreen').style.display='none'; $('noSupport').style.display='block'; return; }
@@ -579,24 +600,37 @@
     recognition = new SR();
     recognition.lang = 'zh-CN'; recognition.continuous = true; recognition.interimResults = true;
     recognition.onresult = (e) => {
+      asrRestartCount = 0;
+      setASRStatus('ok');
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
         if (e.results[i].isFinal) {
           const now = (performance.now() - startTime) / 1000;
-          const clean = t.trim();
+          const raw = applyCorrections(t);
+          const clean = raw.trim();
           if (clean) {
             sentences.push({ text: clean, t0: lastFinalTime, t1: now, conf: e.results[i][0].confidence || 0.9 });
             lastFinalTime = now;
           }
-          finalText += t;
-          charTimestamps.push([performance.now(), t.replace(/\s/g,'').length]);
-          countFillers(t);
+          finalText += raw;
+          charTimestamps.push([performance.now(), raw.replace(/\s/g,'').length]);
+          countFillers(raw);
         } else interim += t;
       }
       renderTranscript(interim);
     };
-    recognition.onend = () => { if (running) try { recognition.start(); } catch(e){} };
+    recognition.onerror = (e) => {
+      const fatal = e.error === 'not-allowed' || e.error === 'audio-capture' || e.error === 'service-not-allowed';
+      if (fatal) { asrFatal = true; setASRStatus('fatal', '⚠ 麦克风/识别权限异常，请检查浏览器设置'); }
+      else setASRStatus('reconnecting', '🔄 语音识别重连中…');
+    };
+    recognition.onend = () => {
+      if (!running || asrFatal) return;
+      asrRestartCount++;
+      clearTimeout(asrRestartTimer);
+      asrRestartTimer = setTimeout(() => { try { recognition.start(); } catch(e) {} }, Math.min(300 * asrRestartCount, 3000));
+    };
     recognition.start();
   }
 
@@ -626,8 +660,10 @@
   }
   function renderTranscript(interim) {
     const el = $('transcript');
-    el.innerHTML = '<span>'+markFillers(finalText)+'</span>' +
-      (interim ? '<span class="interim">'+esc(interim)+'</span>' : '');
+    el.innerHTML = sentences.map(s => {
+      const low = s.conf < LOWCONF;
+      return `<span class="${low?'lowconf':''}"${low?' title="AI 对这段不太确定"':''}>${markFillers(s.text)}</span>`;
+    }).join(' ') + (interim ? '<span class="interim">'+esc(interim)+'</span>' : '');
     el.scrollTop = el.scrollHeight;
   }
 
@@ -763,10 +799,12 @@
   $('stopBtn').onclick = async () => {
     running = false;
     clearInterval(timerIv); clearInterval(faceLoopTimer);
+    clearTimeout(asrRestartTimer);
     try { recognition.stop(); } catch(e){}
     try { audioCtx.close(); } catch(e){}
     try { camStream && camStream.getTracks().forEach(t=>t.stop()); } catch(e){}
     $('pauseBadge').style.display='none';
+    setASRStatus('ok');
     $('dash').style.display='none';
     $('recDot').classList.remove('on');
 
@@ -837,7 +875,7 @@
       if (s.cpm > SPEED_GOOD[1]+40 && s.chars>6) s.issues.push({t:'warn', txt:'语速偏快'});
       if (s.cpm < SPEED_GOOD[0]-40 && s.chars>6) s.issues.push({t:'warn', txt:'语速偏慢'});
       if (s.chars > 45) s.issues.push({t:'warn', txt:'长句，建议拆分'});
-      if (s.conf < 0.72) s.issues.push({t:'warn', txt:'吐字可更清晰'});
+      if (s.conf < LOWCONF) s.issues.push({t:'warn', txt:'吐字可更清晰'});
       if (!s.issues.length) s.issues.push({t:'good', txt:'表达流畅'});
     });
 
@@ -897,10 +935,16 @@
       : Math.round(fluency*.24 + speed*.18 + structure*.22 + passion*.18 + clarity*.18);
 
     // best & worst sentence (local pick)
-    const scored = sentences.filter(s=>s.chars>=6).map(s => ({
-      s, bad: s.fillers*3 + (s.issues.some(i=>i.txt==='长句，建议拆分')?1:0) + (s.conf<0.72?1:0),
-      good: s.chars*0.1 + (s.fillers===0?3:0) + s.conf*2
-    }));
+    // 低置信度句子可能是识别错误而非真实表达问题，用置信度给 bad/good 分数打折，
+    // 降低它们被选中展示为"金句/尬句"的概率（避免把识别错的字当真截图）。
+    const scored = sentences.filter(s=>s.chars>=6).map(s => {
+      const confDamp = Math.min(1, s.conf / LOWCONF);
+      return {
+        s,
+        bad: (s.fillers*3 + (s.issues.some(i=>i.txt==='长句，建议拆分')?1:0)) * confDamp,
+        good: (s.chars*0.1 + (s.fillers===0?3:0) + s.conf*2) * confDamp
+      };
+    });
     scored.sort((a,b)=>b.bad-a.bad);
     const worst = scored.length ? scored[0].s : null;
     scored.sort((a,b)=>b.good-a.good);
@@ -940,7 +984,7 @@
       model: 'claude-sonnet-5',
       max_tokens: 1200,
       messages: [{ role:'user', content:
-`你是顶级演讲教练。演讲题目是「${TOPIC}」。以下是这段演讲的逐句转写和声学指标，请结合题目切题程度点评，返回严格 JSON（不要 markdown）：
+`你是顶级演讲教练。演讲题目是「${TOPIC}」。以下是这段演讲的逐句转写和声学指标，转写文本由语音识别自动生成，可能存在同音字或断句误差，请基于语义整体理解容错，不要逐字苛责用词准确性；请结合题目切题程度点评，返回严格 JSON（不要 markdown）：
 {"comments":{"fluency":"...","speed":"...","structure":"...","passion":"...","clarity":"..."},"bestIndex":数字,"bestWhy":"...","worstIndex":数字,"worstWhy":"...","rewrite":"把最差句改写成有力表达","overall":"三句话总评，具体、犀利、鼓励"}
 
 逐句转写:
@@ -1026,16 +1070,19 @@ ${transcript}
     setTimeout(() => drawTimeChart(m), 60);
 
     // timeline
-    $('timeline').innerHTML = sentences.length ? sentences.map((s,i) => `
+    $('timeline').innerHTML = sentences.length ? sentences.map((s,i) => {
+      const low = s.conf < LOWCONF;
+      return `
       <div class="tl-item" data-i="${i}">
         <div class="tl-time">${fmt(s.t0)}</div>
         <div class="tl-body">
-          <div class="tl-text">${markFillers(s.text)}</div>
+          <div class="tl-text${low?' lowconf':''}"${low?' title="AI 对这段不太确定"':''}>${markFillers(s.text)}</div>
           <div class="tl-tags">${s.issues.map(x=>`<span class="tag ${x.t}">${x.txt}</span>`).join('')}
             <span class="tag" style="color:var(--muted)">${s.cpm} 字/分</span></div>
         </div>
         <div class="tl-play">▶</div>
-      </div>`).join('') : '<div class="placeholder">未捕捉到有效语句</div>';
+      </div>`;
+    }).join('') : '<div class="placeholder">未捕捉到有效语句</div>';
     document.querySelectorAll('.tl-item').forEach(el => {
       el.onclick = () => playSegment(sentences[+el.dataset.i], el);
     });
@@ -1250,14 +1297,60 @@ ${transcript}
   }
   speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
 
-  function speakAI(text) {
-    if (!text) return;
+  const TTS_VOICE_ID = 'Chinese (Mandarin)_Lyrical_Voice';
+  let ttsLoading = false, ttsAudioEl = null;
+
+  function hexToBlob(hex, mime) {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i*2, 2), 16);
+    return new Blob([bytes], { type: mime });
+  }
+
+  function speakBrowser(text) {
     if (audioEl) audioEl.pause();
+    if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     if (zhVoice) u.voice = zhVoice;
     u.lang = 'zh-CN'; u.rate = 0.92; u.pitch = 1.05; u.volume = 1;
     speechSynthesis.speak(u);
+  }
+
+  async function speakAI(text) {
+    if (!text || ttsLoading) return;
+    const ttsKey = $('ttsKey').value.trim();
+    if (!ttsKey) { speakBrowser(text); return; }
+
+    if (audioEl) audioEl.pause();
+    if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
+    speechSynthesis.cancel();
+
+    const btn = $('playAI');
+    const originalLabel = btn.textContent;
+    btn.textContent = '🔄 合成中…'; btn.disabled = true; ttsLoading = true;
+    try {
+      const r = await fetch('https://api.minimax.io/v1/t2a_v2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + ttsKey },
+        body: JSON.stringify({
+          model: 'speech-2.8-hd',
+          text,
+          stream: false,
+          voice_setting: { voice_id: TTS_VOICE_ID, speed: 1.0, vol: 1.0, pitch: 0 },
+          audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
+          output_format: 'hex'
+        })
+      });
+      if (!r.ok) throw new Error('tts http ' + r.status);
+      const data = await r.json();
+      if (data.base_resp?.status_code !== 0 || !data.data?.audio) throw new Error(data.base_resp?.status_msg || 'tts failed');
+      ttsAudioEl = new Audio(URL.createObjectURL(hexToBlob(data.data.audio, 'audio/mp3')));
+      await ttsAudioEl.play();
+    } catch (e) {
+      speakBrowser(text);
+    } finally {
+      btn.textContent = originalLabel; btn.disabled = false; ttsLoading = false;
+    }
   }
 })();
 </script>
