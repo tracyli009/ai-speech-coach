@@ -399,6 +399,7 @@
   const FILLERS = ['嗯','呃','啊这','然后','就是','那个','其实','的话','对吧','这个这个','怎么说呢'];
   const SPEED_GOOD = [160,260], SPEED_MAX = 400, IDEAL = 210;
   const PAUSE_SHOW = 2.0, VOL_SILENCE = 0.015;
+  const LOWCONF = 0.72;   // 语音识别置信度低于此值时，报告与展示层都做弱化/降权处理
   const OPENERS = ['大家好','各位','我是','我叫','很高兴','今天'];
   const CLOSERS = ['谢谢','感谢','总之','总结','最后','希望','这就是我'];
   const CONNECTIVES = ['第一','第二','第三','首先','其次','再者','最后','因为','所以','比如','举个例子','一方面','另一方面'];
@@ -870,7 +871,7 @@
       if (s.cpm > SPEED_GOOD[1]+40 && s.chars>6) s.issues.push({t:'warn', txt:'语速偏快'});
       if (s.cpm < SPEED_GOOD[0]-40 && s.chars>6) s.issues.push({t:'warn', txt:'语速偏慢'});
       if (s.chars > 45) s.issues.push({t:'warn', txt:'长句，建议拆分'});
-      if (s.conf < 0.72) s.issues.push({t:'warn', txt:'吐字可更清晰'});
+      if (s.conf < LOWCONF) s.issues.push({t:'warn', txt:'吐字可更清晰'});
       if (!s.issues.length) s.issues.push({t:'good', txt:'表达流畅'});
     });
 
@@ -930,10 +931,16 @@
       : Math.round(fluency*.24 + speed*.18 + structure*.22 + passion*.18 + clarity*.18);
 
     // best & worst sentence (local pick)
-    const scored = sentences.filter(s=>s.chars>=6).map(s => ({
-      s, bad: s.fillers*3 + (s.issues.some(i=>i.txt==='长句，建议拆分')?1:0) + (s.conf<0.72?1:0),
-      good: s.chars*0.1 + (s.fillers===0?3:0) + s.conf*2
-    }));
+    // 低置信度句子可能是识别错误而非真实表达问题，用置信度给 bad/good 分数打折，
+    // 降低它们被选中展示为"金句/尬句"的概率（避免把识别错的字当真截图）。
+    const scored = sentences.filter(s=>s.chars>=6).map(s => {
+      const confDamp = Math.min(1, s.conf / LOWCONF);
+      return {
+        s,
+        bad: (s.fillers*3 + (s.issues.some(i=>i.txt==='长句，建议拆分')?1:0)) * confDamp,
+        good: (s.chars*0.1 + (s.fillers===0?3:0) + s.conf*2) * confDamp
+      };
+    });
     scored.sort((a,b)=>b.bad-a.bad);
     const worst = scored.length ? scored[0].s : null;
     scored.sort((a,b)=>b.good-a.good);
@@ -973,7 +980,7 @@
       model: 'claude-sonnet-5',
       max_tokens: 1200,
       messages: [{ role:'user', content:
-`你是顶级演讲教练。演讲题目是「${TOPIC}」。以下是这段演讲的逐句转写和声学指标，请结合题目切题程度点评，返回严格 JSON（不要 markdown）：
+`你是顶级演讲教练。演讲题目是「${TOPIC}」。以下是这段演讲的逐句转写和声学指标，转写文本由语音识别自动生成，可能存在同音字或断句误差，请基于语义整体理解容错，不要逐字苛责用词准确性；请结合题目切题程度点评，返回严格 JSON（不要 markdown）：
 {"comments":{"fluency":"...","speed":"...","structure":"...","passion":"...","clarity":"..."},"bestIndex":数字,"bestWhy":"...","worstIndex":数字,"worstWhy":"...","rewrite":"把最差句改写成有力表达","overall":"三句话总评，具体、犀利、鼓励"}
 
 逐句转写:
