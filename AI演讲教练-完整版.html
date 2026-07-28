@@ -1297,14 +1297,60 @@ ${transcript}
   }
   speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
 
-  function speakAI(text) {
-    if (!text) return;
+  const TTS_VOICE_ID = 'Chinese (Mandarin)_Lyrical_Voice';
+  let ttsLoading = false, ttsAudioEl = null;
+
+  function hexToBlob(hex, mime) {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i*2, 2), 16);
+    return new Blob([bytes], { type: mime });
+  }
+
+  function speakBrowser(text) {
     if (audioEl) audioEl.pause();
+    if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     if (zhVoice) u.voice = zhVoice;
     u.lang = 'zh-CN'; u.rate = 0.92; u.pitch = 1.05; u.volume = 1;
     speechSynthesis.speak(u);
+  }
+
+  async function speakAI(text) {
+    if (!text || ttsLoading) return;
+    const ttsKey = $('ttsKey').value.trim();
+    if (!ttsKey) { speakBrowser(text); return; }
+
+    if (audioEl) audioEl.pause();
+    if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
+    speechSynthesis.cancel();
+
+    const btn = $('playAI');
+    const originalLabel = btn.textContent;
+    btn.textContent = '🔄 合成中…'; btn.disabled = true; ttsLoading = true;
+    try {
+      const r = await fetch('https://api.minimax.io/v1/t2a_v2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + ttsKey },
+        body: JSON.stringify({
+          model: 'speech-2.8-hd',
+          text,
+          stream: false,
+          voice_setting: { voice_id: TTS_VOICE_ID, speed: 1.0, vol: 1.0, pitch: 0 },
+          audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
+          output_format: 'hex'
+        })
+      });
+      if (!r.ok) throw new Error('tts http ' + r.status);
+      const data = await r.json();
+      if (data.base_resp?.status_code !== 0 || !data.data?.audio) throw new Error(data.base_resp?.status_msg || 'tts failed');
+      ttsAudioEl = new Audio(URL.createObjectURL(hexToBlob(data.data.audio, 'audio/mp3')));
+      ttsAudioEl.play();
+    } catch (e) {
+      speakBrowser(text);
+    } finally {
+      btn.textContent = originalLabel; btn.disabled = false; ttsLoading = false;
+    }
   }
 })();
 </script>
