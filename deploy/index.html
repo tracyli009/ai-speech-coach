@@ -243,10 +243,8 @@
     <button class="bigbtn" id="startBtn">开始<br>练习</button>
     <div class="hint">请使用桌面版 Chrome 并允许麦克风；再授权摄像头可解锁「台风」眼神分析（可选）</div>
     <details class="adv">
-      <summary>⚙️ 高级设置（可选：接入 Claude 点评 + MiniMax 示范朗读）</summary>
-      <input type="password" id="apiKey" placeholder="粘贴 Anthropic API Key（sk-ant-…），留空则使用本地智能分析">
-      <input type="password" id="ttsKey" placeholder="粘贴 MiniMax API Key（可选），留空则使用浏览器语音朗读">
-      <div class="tip">Key 仅保存在本页内存中，刷新即失效，不会被存储或上传到第三方。</div>
+      <summary>⚙️ 使用说明</summary>
+      <div class="tip">✨ Claude 深度点评已自动启用（每日 3 次免费）<br>📊 首页右上角可查看剩余配额<br>🎤 所有实时分析在本地浏览器计算，保护隐私</div>
     </details>
   </div>
 
@@ -844,8 +842,7 @@
 
     const metrics = computeMetrics();
     let ai = null;
-    const key = $('apiKey').value.trim();
-    if (key && sentences.length) ai = await callClaude(key, metrics).catch(() => null);
+    if (sentences.length) ai = await callClaude(metrics).catch(() => null);
     const report = buildReport(metrics, ai);
 
     // let animation finish gracefully
@@ -982,31 +979,32 @@
     };
   }
 
-  // ================= optional Claude =================
-  async function callClaude(key, m) {
-    const transcript = sentences.map((s,i)=>`[${i}] (${s.t0.toFixed(0)}-${s.t1.toFixed(0)}s) ${s.text}`).join('\n');
-    const body = {
-      model: 'claude-sonnet-5',
-      max_tokens: 1200,
-      messages: [{ role:'user', content:
-`你是顶级演讲教练。演讲题目是「${TOPIC}」。以下是这段演讲的逐句转写和声学指标，转写文本由语音识别自动生成，可能存在同音字或断句误差，请基于语义整体理解容错，不要逐字苛责用词准确性；请结合题目切题程度点评，返回严格 JSON（不要 markdown）：
-{"comments":{"fluency":"...","speed":"...","structure":"...","passion":"...","clarity":"..."},"bestIndex":数字,"bestWhy":"...","worstIndex":数字,"worstWhy":"...","rewrite":"把最差句改写成有力表达","overall":"三句话总评，具体、犀利、鼓励"}
-
-逐句转写:
-${transcript}
-
-指标: 均速${m.avgCpm}字/分, 填充词${m.fillerCount}个(每百字${m.fillerPer100.toFixed(1)}), 明显停顿${m.pauseCount}次, 音量起伏系数${m.dyn.toFixed(2)}, 语调跨度${m.pitchRange.toFixed(1)}半音, 时长${Math.round(m.secs)}秒${m.hasFace?`, 眼神接触${Math.round(m.eyePct*100)}%, 眼神飘走${m.awayCount}次`:''}。${m.hasFace?'comments 中请额外加一个 "presence" 字段点评台风与眼神。':''}每条评语不超过40字。` }]
-    };
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
-      method:'POST',
-      headers:{ 'content-type':'application/json', 'x-api-key':key,
-        'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' },
-      body: JSON.stringify(body)
-    });
-    if (!r.ok) throw new Error('api ' + r.status);
-    const data = await r.json();
-    const txt = data.content.map(c=>c.text||'').join('');
-    return JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}')+1));
+  // ================= backend proxy Claude =================
+  async function callClaude(m) {
+    try {
+      const response = await fetch('/api/claude', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: TOPIC,
+          sentences: sentences,
+          metrics: m
+        })
+      });
+      const data = await response.json();
+      if (data.error) {
+        console.warn('Claude API error:', data.message);
+        return null;
+      }
+      if (data.remaining !== undefined) {
+        window.remainingQuota = data.remaining;
+        console.log(`剩余配额: ${data.remaining}`);
+      }
+      return data.data || null;
+    } catch (error) {
+      console.error('Backend error:', error);
+      return null;
+    }
   }
 
   // ================= report assembly =================
@@ -1092,9 +1090,11 @@ ${transcript}
       el.onclick = () => playSegment(sentences[+el.dataset.i], el);
     });
 
-    $('srcNote').textContent = rep.usedAI
-      ? '本报告点评由 Claude 实时生成 · 声学指标由本地实时计算'
-      : '本报告由本地智能分析生成 · 在开始页粘贴 API Key 可解锁 Claude 深度点评';
+    if (rep.usedAI) {
+      $('srcNote').innerHTML = `本报告点评由 Claude 实时生成 · 声学指标由本地实时计算<br><span style="font-size:12px">剩余配额: ${window.remainingQuota !== undefined ? window.remainingQuota : '?'} 次/天</span>`;
+    } else {
+      $('srcNote').innerHTML = '本报告由本地智能分析生成（已启用 Claude 点评，限额用尽时自动降级）';
+    }
   }
 
   function confettiBurst() {
@@ -1324,45 +1324,30 @@ ${transcript}
   }
 
   async function speakAI(text) {
-    if (!text || ttsLoading) return;
-    const ttsKey = $('ttsKey').value.trim();
-    if (!ttsKey) { speakBrowser(text); return; }
-
+    if (!text) return;
     if (audioEl) audioEl.pause();
-    if (ttsAudioEl) { ttsAudioEl.pause(); ttsAudioEl = null; }
     speechSynthesis.cancel();
 
-    const btn = $('playAI');
-    const originalLabel = btn.textContent;
-    btn.textContent = '🔄 合成中…'; btn.disabled = true; ttsLoading = true;
-    const ttsAbort = new AbortController();
-    const ttsTimeoutId = setTimeout(() => ttsAbort.abort(), 7000);
+    // 先尝试后端 TTS，失败自动降级浏览器语音
     try {
-      const r = await fetch('https://api.minimax.io/v1/t2a_v2', {
+      const response = await fetch('/api/tts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + ttsKey },
-        body: JSON.stringify({
-          model: 'speech-2.8-hd',
-          text,
-          stream: false,
-          voice_setting: { voice_id: TTS_VOICE_ID, speed: 1.0, vol: 1.0, pitch: 0 },
-          audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
-          output_format: 'hex'
-        }),
-        signal: ttsAbort.signal
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text })
       });
-      if (!r.ok) throw new Error('tts http ' + r.status);
-      const data = await r.json();
-      if (data.base_resp?.status_code !== 0 || !data.data?.audio) throw new Error(data.base_resp?.status_msg || 'tts failed');
-      ttsAudioEl = new Audio(URL.createObjectURL(hexToBlob(data.data.audio, 'audio/mp3')));
-      await ttsAudioEl.play();
-    } catch (e) {
-      console.warn('[tts]', e);
+      const data = await response.json();
+      if (data.type === 'fallback' || !data.available) speakBrowser(text);
+    } catch (error) {
+      console.warn('TTS API error, using browser:', error);
       speakBrowser(text);
-    } finally {
-      clearTimeout(ttsTimeoutId);
-      btn.textContent = originalLabel; btn.disabled = false; ttsLoading = false;
     }
+  }
+
+  function speakBrowser(text) {
+    const u = new SpeechSynthesisUtterance(text);
+    if (zhVoice) u.voice = zhVoice;
+    u.lang = 'zh-CN'; u.rate = 0.92; u.pitch = 1.05; u.volume = 1;
+    speechSynthesis.speak(u);
   }
 })();
 </script>
